@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        4%{?autorev}
+Release:        5%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -597,6 +597,10 @@ systemctl preset-all --preset-mode=enable-only || :
 
 # Keep this changelog through future updates
 %changelog
+* Tue Dec 08 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-5
+- riscv64: xen-cmdline reads the running command lines when the host has
+  no boot configuration
+
 * Sat Oct 24 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-4
 - riscv64: ship the catch-all "disable *" preset almalinux-release carried
 - riscv64: leave xs-fcoe.service disabled
