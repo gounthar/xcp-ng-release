@@ -77,6 +77,7 @@ Patch1005: 0005-s-c-e-profile.d-history.sh-Add-timestamps-to-history.patch
 Patch1006: 0006-fix-prompt-s-c-e-p-xcp-ng-prompt.sh-Align-to-RPM-pat.patch
 Patch1007: 0007-xen-cmdline-keep-other-arguments-when-given-several-keys.patch
 Patch1008: 0008-xen-cmdline-read-and-write-the-U-Boot-command-lines.patch
+Patch1009: 0009-xen-cmdline-read-the-running-command-lines.patch
 
 %description
 XCP-ng release files

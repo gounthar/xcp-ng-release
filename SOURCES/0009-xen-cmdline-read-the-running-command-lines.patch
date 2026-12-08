@@ -1,0 +1,86 @@
+From: Bruno Verachten <gounthar@gmail.com>
+Subject: [PATCH] xen-cmdline: read the running command lines when there is
+ no boot configuration
+
+A riscv64 host started from an EFI loader configuration, or from a FIT
+image that carries its own command lines, has neither a grub.cfg nor
+/boot/boot.scr. Bootloader.loadExisting() then raises, xen-cmdline
+exits 1 before looking at its options, and every xapi caller fails.
+The one that hurts is sync_gpus: as soon as dom0 sees a PCI display
+adapter, xapi asks for xen-pciback.hide at start-up, gets exit code 1,
+and its database sync aborts with INTERNAL_ERROR [1].
+
+When neither configuration exists, answer reads from the command lines
+this boot runs with: the dom0 one from /proc/cmdline, Xen's from the
+xen_commandline field of xl info. A key that is not set prints an
+empty line, as it does with grub. Writes still fail, with a message
+that says why: there is no file whose change would reach the next
+boot, so pretending to store one would lose it silently.
+
+Hosts with a grub.cfg or a U-Boot script are unaffected: both paths
+run first, unchanged.
+
+Signed-off-by: Bruno Verachten <gounthar@gmail.com>
+---
+--- a/src/common/opt/xensource/libexec/xen-cmdline
++++ b/src/common/opt/xensource/libexec/xen-cmdline
+@@ -13,6 +13,7 @@
+ 
+ import os
+ import re
++import subprocess
+ import sys
+ import tempfile
+ 
+@@ -89,13 +90,48 @@
+         os.rename(tmp, UBOOT_CMDLINE)
+ 
+ 
++class RunningCmdline(object):
++    """Last resort, when the host has neither a grub.cfg nor a U-Boot
++    script in /boot (a riscv64 host started from an EFI loader
++    configuration or a FIT image): the command lines this boot runs
++    with, the dom0 one from /proc/cmdline and Xen's from xl info.
++    Read only: there is no file whose change would reach the next boot."""
++
++    def __init__(self, xen_args, dom0_args):
++        entry = MenuEntry(None, xen_args, None, dom0_args, None, title='xe')
++        self.menu = {'xe': entry}
++        self.menu_order = ['xe']
++        self.default = 'xe'
++
++    @classmethod
++    def load(cls):
++        with open('/proc/cmdline') as f:
++            dom0_args = f.read().strip()
++        xen_args = ''
++        try:
++            out = subprocess.check_output(['xl', 'info'],
++                                          universal_newlines=True)
++        except (OSError, subprocess.CalledProcessError):
++            out = ''
++        for line in out.splitlines():
++            name, sep, value = line.partition(':')
++            if sep and name.strip() == 'xen_commandline':
++                xen_args = value.strip()
++        return cls(xen_args, dom0_args)
++
++    def commit(self):
++        raise RuntimeError("No bootloader configuration to change: "
++                           "this host has no grub.cfg and no %s"
++                           % UBOOT_SCRIPT)
++
++
+ def load_bootloader():
+     try:
+         return Bootloader.loadExisting()
+     except RuntimeError:
+-        if not os.path.exists(UBOOT_SCRIPT):
+-            raise
+-        return UBootCmdline.load()
++        if os.path.exists(UBOOT_SCRIPT):
++            return UBootCmdline.load()
++        return RunningCmdline.load()
+ 
+ 
+ def _get_menus(boot_loader):
