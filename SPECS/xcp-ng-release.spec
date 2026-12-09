@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        5%{?autorev}
+Release:        6%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -500,7 +500,9 @@ grep -q '^NTPSERVERARGS=' %{_sysconfdir}/sysconfig/network || echo 'NTPSERVERARG
 # We are shipping a file in depmod.d/, ensure it is used.
 # Note: if depmod is not present yet, no cache was created before we add
 # our config file, other packages will create it later, now with proper config.
-if [ -x /sbin/depmod ]; then /sbin/depmod -a; fi
+# riscv64: our dom0 kernels have no modules, so there may be no
+# /lib/modules/$(uname -r) for depmod to read; it would fail the scriptlet.
+if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a; fi
 
 
 %preun config
@@ -536,7 +538,9 @@ if [ -x /sbin/depmod ]; then /sbin/depmod -a; fi
 %posttrans presets
 # Install or Upgrade, run when all new .service files got installed by other packages.
 # Ensure that new service files installed by existing packages get appropriate defaults.
-systemctl preset-all --preset-mode=enable-only || :
+# riscv64: units we mask on purpose (chrony-wait, #292) make preset-all
+# print "Unit ... is masked"; drop that line, keep any other message.
+{ systemctl preset-all --preset-mode=enable-only 2>&1 1>&3 | grep -v ' is masked' >&2; } 3>&1 || :
 
 %files
 %doc LICENSES
@@ -597,6 +601,11 @@ systemctl preset-all --preset-mode=enable-only || :
 
 # Keep this changelog through future updates
 %changelog
+* Wed Dec 09 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-6
+- riscv64: %%posttrans config skips depmod when the running kernel has no
+  /lib/modules directory; %%posttrans presets no longer prints the masked
+  units we mask on purpose (gounthar/xcpng-riscv64-stack#366)
+
 * Tue Dec 08 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-5
 - riscv64: xen-cmdline reads the running command lines when the host has
   no boot configuration
