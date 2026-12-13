@@ -282,6 +282,8 @@ rm -rf %{buildroot}
 # /!\ XCP-ng: if the following is updated, make sure to also adapt the rules
 # in the netdata package, because they depend on this
 %triggerin config -- iptables-services, iptables-nft-services
+# riscv64: remember the file, to reload the rules below only if this run changed it.
+ipt_before=$(cksum /etc/sysconfig/iptables 2>/dev/null || :)
 ( patch -tsN -r - -d / -p1 || : ) >/dev/null <<'EOF'
 --- /etc/sysconfig/iptables    2014-06-10 06:02:35.000000000 +0100
 +++ /etc/sysconfig/iptables    2015-05-15 11:24:23.712024801 +0100
@@ -357,8 +359,16 @@ EOF
 # riscv64: on a running host, load the new rules now. Otherwise the next
 # firewall-port open saves the live rule set over this file before the
 # next boot reads it. Nothing happens in an image build (no systemd).
-if [ -d /run/systemd/system ] && systemctl -q is-enabled iptables.service 2>/dev/null; then
-    systemctl start iptables.service || :
+# riscv64: the patch output goes to /dev/null as on 8.3, so say when the
+# XCP-ng chain is missing (a stock file the 8.3 patch did not match).
+grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null ||
+    echo "xcp-ng-release-config: /etc/sysconfig/iptables has no RH-Firewall-1-INPUT chain; the XCP-ng rules were not applied" >&2
+# riscv64: restart rather than start, since start does nothing on an
+# active unit (an upgrade), but only when the patch changed the file: a
+# restart flushes rules xapi added at runtime, such as the xapi_nbd chains.
+if [ -d /run/systemd/system ] && systemctl -q is-enabled iptables.service 2>/dev/null &&
+   [ "$ipt_before" != "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ]; then
+    systemctl restart iptables.service || :
 fi
 
 # # CA-38350
@@ -616,7 +626,9 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 - riscv64: restore the 8.3 %%triggerin config -- iptables-services (and
   iptables-nft-services, its Kitten name), which
   writes the RH-Firewall-1-INPUT rule set into /etc/sysconfig/iptables and
-  ip6tables (gounthar/xcpng-riscv64-stack#371)
+  ip6tables (gounthar/xcpng-riscv64-stack#371); on a running host it
+  restarts iptables.service when that changed the file, and warns when the
+  chain is missing
 
 * Wed Dec 09 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-6
 - riscv64: %%posttrans config skips depmod when the running kernel has no
