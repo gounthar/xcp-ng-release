@@ -363,18 +363,23 @@ EOF
 # XCP-ng chain is missing (a stock file the 8.3 patch did not match).
 grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null ||
     echo "xcp-ng-release-config: /etc/sysconfig/iptables has no RH-Firewall-1-INPUT chain; the XCP-ng rules were not applied" >&2
-# riscv64: restart rather than start, since start does nothing on an
-# active unit (an upgrade). Only when the patch changed the file, or when
+# riscv64: load the rules, since start does nothing on an active unit
+# (an upgrade). Only when the patch changed the file, or when
 # the file has the XCP-ng chain and the live rules do not (a host where
-# 8.99.0-7 patched the file but its start was a no-op): a restart flushes
+# 8.99.0-7 patched the file but its start was a no-op): loading them flushes
 # rules xapi added at runtime, such as the xapi_nbd chains. NBD then fails
 # closed (the rule set ends in REJECT) until xapi applies them again.
-if [ -d /run/systemd/system ] && systemctl -q is-enabled iptables.service 2>/dev/null; then
+# iptables-restore rather than a service restart: the stop path of
+# iptables.init saves the live rules over the file when
+# IPTABLES_SAVE_ON_STOP=yes. -w waits for the xtables lock, and only a
+# "No chain" answer counts as a missing chain.
+if [ -d /run/systemd/system ] && systemctl -q is-enabled iptables.service 2>/dev/null &&
+   grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null; then
     if [ "$ipt_before" != "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ] ||
-       { grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null &&
-         ! iptables -n -L RH-Firewall-1-INPUT >/dev/null 2>&1; }; then
-        systemctl restart iptables.service || :
-        echo "xcp-ng-release-config: reloaded the iptables rules; restart xapi to reapply its NBD firewall rules" >&2
+       iptables -w -n -L RH-Firewall-1-INPUT 2>&1 >/dev/null | grep -q "No chain"; then
+        if iptables-restore -w < /etc/sysconfig/iptables; then
+            echo "xcp-ng-release-config: loaded the XCP-ng iptables rules; restart xapi to reapply its NBD firewall rules" >&2
+        fi
     fi
 fi
 
@@ -630,7 +635,7 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 # Keep this changelog through future updates
 %changelog
 * Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-8
-- riscv64: the iptables trigger restarts iptables.service (start was a
+- riscv64: the iptables trigger loads the rules with iptables-restore (start was a
   no-op on an active unit) when it changed the rules file or when the live
   rules lack the RH-Firewall-1-INPUT chain the file has, and warns when the
   file lacks it (gounthar/xcpng-riscv64-stack#371)
