@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        7%{?autorev}
+Release:        8%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -622,13 +622,16 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 
 # Keep this changelog through future updates
 %changelog
+* Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-8
+- riscv64: the iptables trigger restarts iptables.service (start was a
+  no-op on an active unit) when it changed the rules file, and warns when
+  the RH-Firewall-1-INPUT chain is missing (gounthar/xcpng-riscv64-stack#371)
+
 * Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-7
 - riscv64: restore the 8.3 %%triggerin config -- iptables-services (and
   iptables-nft-services, its Kitten name), which
   writes the RH-Firewall-1-INPUT rule set into /etc/sysconfig/iptables and
-  ip6tables (gounthar/xcpng-riscv64-stack#371); on a running host it
-  restarts iptables.service when that changed the file, and warns when the
-  chain is missing
+  ip6tables (gounthar/xcpng-riscv64-stack#371)
 
 * Wed Dec 09 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-6
 - riscv64: %%posttrans config skips depmod when the running kernel has no
