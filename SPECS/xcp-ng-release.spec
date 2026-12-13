@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        6%{?autorev}
+Release:        7%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -273,82 +273,85 @@ rm -rf %{buildroot}
 # %triggerin config -- device-mapper-event
 # /usr/bin/systemctl -q disable dm-event.socket
 
-# # default firewall rules, to be replaced by dynamic rule addition/removal
-# # /!\ XCP-ng: if the following is updated, make sure to also adapt the rules
-# # in the netdata package, because they depend on this
-# %triggerin config -- iptables-services
-# ( patch -tsN -r - -d / -p1 || : ) >/dev/null <<'EOF'
-# --- /etc/sysconfig/iptables    2014-06-10 06:02:35.000000000 +0100
-# +++ /etc/sysconfig/iptables    2015-05-15 11:24:23.712024801 +0100
-# @@ -5,10 +5,21 @@
-#  :INPUT ACCEPT [0:0]
-#  :FORWARD ACCEPT [0:0]
-#  :OUTPUT ACCEPT [0:0]
-# --A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
-# --A INPUT -p icmp -j ACCEPT
-# --A INPUT -i lo -j ACCEPT
-# --A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT
-# --A INPUT -j REJECT --reject-with icmp-host-prohibited
-# --A FORWARD -j REJECT --reject-with icmp-host-prohibited
-# +:RH-Firewall-1-INPUT - [0:0]
-# +-A INPUT -j RH-Firewall-1-INPUT
-# +-A FORWARD -j RH-Firewall-1-INPUT
-# +-A RH-Firewall-1-INPUT -i lo -j ACCEPT
-# +-A RH-Firewall-1-INPUT -p icmp --icmp-type any -j ACCEPT
-# +# DHCP for host internal networks (CA-6996)
-# +-A RH-Firewall-1-INPUT -p udp -m udp --dport 67 --in-interface xenapi -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-# +# Linux HA hearbeat (CA-9394)
-# +-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m udp -p udp --dport 694 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 22 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 80 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 443 -j ACCEPT
-# +# dlm
-# +-A RH-Firewall-1-INPUT -p tcp -m tcp --dport 21064 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -p udp -m multiport --dports 5404,5405 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -j REJECT --reject-with icmp-host-prohibited
-#  COMMIT
-# EOF
-# # XCP-ng: disabled for now. Will enable the change if/when we add the feature.
-# #grep -q '^-A .* 5666 .*' /etc/sysconfig/iptables || sed -i '/^-A .* 443 .*/a # nrpe\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 5666 -j ACCEPT' /etc/sysconfig/iptables
-# #grep -q '^-A .* 161 .*' /etc/sysconfig/iptables || sed -i '/^-A .* 443 .*/a # snmp\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m udp -p udp --dport 161 -j ACCEPT' /etc/sysconfig/iptables
-# #systemctl try-restart iptables
-# ( patch -tsN -r - -d / -p1 || : ) >/dev/null <<'EOF'
-# --- /etc/sysconfig/ip6tables    2014-06-10 06:02:35.000000000 +0100
-# +++ /etc/sysconfig/ip6tables    2015-05-15 11:25:34.416370193 +0100
-# @@ -5,11 +5,21 @@
-#  :INPUT ACCEPT [0:0]
-#  :FORWARD ACCEPT [0:0]
-#  :OUTPUT ACCEPT [0:0]
-# --A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
-# --A INPUT -p ipv6-icmp -j ACCEPT
-# --A INPUT -i lo -j ACCEPT
-# --A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT
-# --A INPUT -d fe80::/64 -p udp -m udp --dport 546 -m state --state NEW -j ACCEPT
-# --A INPUT -j REJECT --reject-with icmp6-adm-prohibited
-# --A FORWARD -j REJECT --reject-with icmp6-adm-prohibited
-# +:RH-Firewall-1-INPUT - [0:0]
-# +-A INPUT -j RH-Firewall-1-INPUT
-# +-A FORWARD -j RH-Firewall-1-INPUT
-# +-A RH-Firewall-1-INPUT -i lo -j ACCEPT
-# +-A RH-Firewall-1-INPUT -p icmpv6 -j ACCEPT
-# +# DHCP for host internal networks (CA-6996)
-# +-A RH-Firewall-1-INPUT -p udp -m udp --dport 67 --in-interface xenapi -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
-# +# Linux HA hearbeat (CA-9394)
-# +-A RH-Firewall-1-INPUT -m state --state NEW -m udp -p udp --dport 694 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m state --state NEW -m tcp -p tcp --dport 22 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m state --state NEW -m tcp -p tcp --dport 80 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -m state --state NEW -m tcp -p tcp --dport 443 -j ACCEPT
-# +# dlm
-# +-A RH-Firewall-1-INPUT -p tcp -m tcp --dport 21064 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -p udp -m multiport --dports 5404,5405 -j ACCEPT
-# +-A RH-Firewall-1-INPUT -j REJECT --reject-with icmp6-port-unreachable
-#  COMMIT
-# EOF
-# # XCP-ng: disabled for now, will enable this change if/when we add the feature.
-# #grep -q '^-A .* 5666 .*' /etc/sysconfig/ip6tables || sed -i '/^-A .* 443 .*/a # nrpe\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 5666 -j ACCEPT' /etc/sysconfig/ip6tables
-# #grep -q '^-A .* 161 .*' /etc/sysconfig/ip6tables || sed -i '/^-A .* 443 .*/a # snmp\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m udp -p udp --dport 161 -j ACCEPT' /etc/sysconfig/ip6tables
+# riscv64 (XCP-ng 9 on riscv64, #371): trigger restored from 8.3, the only one.
+# xapi's firewall-port plugin saves through iptables.init, so xapi-riscv64
+# requires iptables-services; this gives it the 8.3 rule set to start from.
+# default firewall rules, to be replaced by dynamic rule addition/removal
+# /!\ XCP-ng: if the following is updated, make sure to also adapt the rules
+# in the netdata package, because they depend on this
+%triggerin config -- iptables-services
+( patch -tsN -r - -d / -p1 || : ) >/dev/null <<'EOF'
+--- /etc/sysconfig/iptables    2014-06-10 06:02:35.000000000 +0100
++++ /etc/sysconfig/iptables    2015-05-15 11:24:23.712024801 +0100
+@@ -5,10 +5,21 @@
+ :INPUT ACCEPT [0:0]
+ :FORWARD ACCEPT [0:0]
+ :OUTPUT ACCEPT [0:0]
+--A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+--A INPUT -p icmp -j ACCEPT
+--A INPUT -i lo -j ACCEPT
+--A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT
+--A INPUT -j REJECT --reject-with icmp-host-prohibited
+--A FORWARD -j REJECT --reject-with icmp-host-prohibited
++:RH-Firewall-1-INPUT - [0:0]
++-A INPUT -j RH-Firewall-1-INPUT
++-A FORWARD -j RH-Firewall-1-INPUT
++-A RH-Firewall-1-INPUT -i lo -j ACCEPT
++-A RH-Firewall-1-INPUT -p icmp --icmp-type any -j ACCEPT
++# DHCP for host internal networks (CA-6996)
++-A RH-Firewall-1-INPUT -p udp -m udp --dport 67 --in-interface xenapi -j ACCEPT
++-A RH-Firewall-1-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
++# Linux HA hearbeat (CA-9394)
++-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m udp -p udp --dport 694 -j ACCEPT
++-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 22 -j ACCEPT
++-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 80 -j ACCEPT
++-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 443 -j ACCEPT
++# dlm
++-A RH-Firewall-1-INPUT -p tcp -m tcp --dport 21064 -j ACCEPT
++-A RH-Firewall-1-INPUT -p udp -m multiport --dports 5404,5405 -j ACCEPT
++-A RH-Firewall-1-INPUT -j REJECT --reject-with icmp-host-prohibited
+ COMMIT
+EOF
+# XCP-ng: disabled for now. Will enable the change if/when we add the feature.
+#grep -q '^-A .* 5666 .*' /etc/sysconfig/iptables || sed -i '/^-A .* 443 .*/a # nrpe\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 5666 -j ACCEPT' /etc/sysconfig/iptables
+#grep -q '^-A .* 161 .*' /etc/sysconfig/iptables || sed -i '/^-A .* 443 .*/a # snmp\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m udp -p udp --dport 161 -j ACCEPT' /etc/sysconfig/iptables
+#systemctl try-restart iptables
+( patch -tsN -r - -d / -p1 || : ) >/dev/null <<'EOF'
+--- /etc/sysconfig/ip6tables    2014-06-10 06:02:35.000000000 +0100
++++ /etc/sysconfig/ip6tables    2015-05-15 11:25:34.416370193 +0100
+@@ -5,11 +5,21 @@
+ :INPUT ACCEPT [0:0]
+ :FORWARD ACCEPT [0:0]
+ :OUTPUT ACCEPT [0:0]
+--A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+--A INPUT -p ipv6-icmp -j ACCEPT
+--A INPUT -i lo -j ACCEPT
+--A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT
+--A INPUT -d fe80::/64 -p udp -m udp --dport 546 -m state --state NEW -j ACCEPT
+--A INPUT -j REJECT --reject-with icmp6-adm-prohibited
+--A FORWARD -j REJECT --reject-with icmp6-adm-prohibited
++:RH-Firewall-1-INPUT - [0:0]
++-A INPUT -j RH-Firewall-1-INPUT
++-A FORWARD -j RH-Firewall-1-INPUT
++-A RH-Firewall-1-INPUT -i lo -j ACCEPT
++-A RH-Firewall-1-INPUT -p icmpv6 -j ACCEPT
++# DHCP for host internal networks (CA-6996)
++-A RH-Firewall-1-INPUT -p udp -m udp --dport 67 --in-interface xenapi -j ACCEPT
++-A RH-Firewall-1-INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
++# Linux HA hearbeat (CA-9394)
++-A RH-Firewall-1-INPUT -m state --state NEW -m udp -p udp --dport 694 -j ACCEPT
++-A RH-Firewall-1-INPUT -m state --state NEW -m tcp -p tcp --dport 22 -j ACCEPT
++-A RH-Firewall-1-INPUT -m state --state NEW -m tcp -p tcp --dport 80 -j ACCEPT
++-A RH-Firewall-1-INPUT -m state --state NEW -m tcp -p tcp --dport 443 -j ACCEPT
++# dlm
++-A RH-Firewall-1-INPUT -p tcp -m tcp --dport 21064 -j ACCEPT
++-A RH-Firewall-1-INPUT -p udp -m multiport --dports 5404,5405 -j ACCEPT
++-A RH-Firewall-1-INPUT -j REJECT --reject-with icmp6-port-unreachable
+ COMMIT
+EOF
+# XCP-ng: disabled for now, will enable this change if/when we add the feature.
+#grep -q '^-A .* 5666 .*' /etc/sysconfig/ip6tables || sed -i '/^-A .* 443 .*/a # nrpe\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 5666 -j ACCEPT' /etc/sysconfig/ip6tables
+#grep -q '^-A .* 161 .*' /etc/sysconfig/ip6tables || sed -i '/^-A .* 443 .*/a # snmp\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m udp -p udp --dport 161 -j ACCEPT' /etc/sysconfig/ip6tables
 
 # # CA-38350
 # %triggerin config -- dhclient
@@ -601,6 +604,11 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 
 # Keep this changelog through future updates
 %changelog
+* Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-7
+- riscv64: restore the 8.3 %%triggerin config -- iptables-services, which
+  writes the RH-Firewall-1-INPUT rule set into /etc/sysconfig/iptables and
+  ip6tables (gounthar/xcpng-riscv64-stack#371)
+
 * Wed Dec 09 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-6
 - riscv64: %%posttrans config skips depmod when the running kernel has no
   /lib/modules directory; %%posttrans presets no longer prints the masked
