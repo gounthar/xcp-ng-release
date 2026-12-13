@@ -276,10 +276,12 @@ rm -rf %{buildroot}
 # riscv64 (XCP-ng 9 on riscv64, #371): trigger restored from 8.3, the only one.
 # xapi's firewall-port plugin saves through iptables.init, so xapi-riscv64
 # requires iptables-services; this gives it the 8.3 rule set to start from.
+# Kitten ships it as iptables-nft-services (Provides: iptables-services), and
+# a trigger matches package names, not Provides, so name both.
 # default firewall rules, to be replaced by dynamic rule addition/removal
 # /!\ XCP-ng: if the following is updated, make sure to also adapt the rules
 # in the netdata package, because they depend on this
-%triggerin config -- iptables-services
+%triggerin config -- iptables-services, iptables-nft-services
 ( patch -tsN -r - -d / -p1 || : ) >/dev/null <<'EOF'
 --- /etc/sysconfig/iptables    2014-06-10 06:02:35.000000000 +0100
 +++ /etc/sysconfig/iptables    2015-05-15 11:24:23.712024801 +0100
@@ -352,6 +354,12 @@ EOF
 # XCP-ng: disabled for now, will enable this change if/when we add the feature.
 #grep -q '^-A .* 5666 .*' /etc/sysconfig/ip6tables || sed -i '/^-A .* 443 .*/a # nrpe\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m tcp -p tcp --dport 5666 -j ACCEPT' /etc/sysconfig/ip6tables
 #grep -q '^-A .* 161 .*' /etc/sysconfig/ip6tables || sed -i '/^-A .* 443 .*/a # snmp\n-A RH-Firewall-1-INPUT -m conntrack --ctstate NEW -m udp -p udp --dport 161 -j ACCEPT' /etc/sysconfig/ip6tables
+# riscv64: on a running host, load the new rules now. Otherwise the next
+# firewall-port open saves the live rule set over this file before the
+# next boot reads it. Nothing happens in an image build (no systemd).
+if [ -d /run/systemd/system ] && systemctl -q is-enabled iptables.service 2>/dev/null; then
+    systemctl start iptables.service || :
+fi
 
 # # CA-38350
 # %triggerin config -- dhclient
@@ -605,7 +613,8 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 # Keep this changelog through future updates
 %changelog
 * Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-7
-- riscv64: restore the 8.3 %%triggerin config -- iptables-services, which
+- riscv64: restore the 8.3 %%triggerin config -- iptables-services (and
+  iptables-nft-services, its Kitten name), which
   writes the RH-Firewall-1-INPUT rule set into /etc/sysconfig/iptables and
   ip6tables (gounthar/xcpng-riscv64-stack#371)
 
