@@ -371,25 +371,38 @@ grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null ||
 # closed (the rule set ends in REJECT) until xapi applies them again.
 # iptables-restore rather than a service restart: the stop path of
 # iptables.init saves the live rules over the file when
-# IPTABLES_SAVE_ON_STOP=yes. -w waits for the xtables lock; any failure of
-# the chain lookup counts as a missing chain. Only when iptables.service is
-# active: a stopped unit loads the file when it starts, and an admin who
-# stopped it gets no firewall behind their back. Never in a chroot (an image
-# build with /run bind-mounted), and not when the chroot check cannot answer
-# (exit 1 is "not in a chroot"): iptables-restore would load the rules into
-# the build host's network namespace.
-ipt_chroot=0
-systemd-detect-virt -q --chroot 2>/dev/null || ipt_chroot=$?
-if [ -d /run/systemd/system ] && [ "$ipt_chroot" -eq 1 ] &&
-   systemctl -q is-active iptables.service 2>/dev/null &&
+# IPTABLES_SAVE_ON_STOP=yes. -w waits for the xtables lock.
+# Only on a running host whose root is init's root: never in a chroot (an
+# image build with /run bind-mounted), and not when /proc cannot tell, since
+# iptables-restore would load the rules into the build host's namespace.
+# Only when iptables.service is active: a stopped unit loads the file when
+# it starts, and an admin who stopped it gets no firewall behind their back.
+# Only a missing chain (exit 1, "No chain") counts as missing; any other
+# lookup failure warns instead of flushing.
+ipt_root=$(stat -Lc %d:%i / 2>/dev/null || :)
+ipt_init=$(stat -Lc %d:%i /proc/1/root/. 2>/dev/null || :)
+if [ -d /run/systemd/system ] && [ -n "$ipt_root" ] && [ "$ipt_root" = "$ipt_init" ] &&
    grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null; then
-    if [ "$ipt_before" != "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ] ||
-       ! iptables -w -n -L RH-Firewall-1-INPUT >/dev/null 2>&1; then
-        if iptables-restore -w < /etc/sysconfig/iptables; then
-            echo "xcp-ng-release-config: loaded the XCP-ng iptables rules; restart xapi to reapply its NBD firewall rules" >&2
-        else
-            echo "xcp-ng-release-config: iptables-restore failed; /etc/sysconfig/iptables has the XCP-ng rules but the live rules do not" >&2
+    if systemctl -q is-active iptables.service 2>/dev/null; then
+        ipt_load=0
+        [ "$ipt_before" != "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ] && ipt_load=1
+        if [ "$ipt_load" -eq 0 ]; then
+            ipt_err=$(iptables -w -n -L RH-Firewall-1-INPUT 2>&1 >/dev/null) && ipt_rc=0 || ipt_rc=$?
+            if [ "$ipt_rc" -eq 1 ] && printf '%s' "$ipt_err" | grep -q "No chain"; then
+                ipt_load=1
+            elif [ "$ipt_rc" -ne 0 ]; then
+                echo "xcp-ng-release-config: could not check the live RH-Firewall-1-INPUT chain (iptables exit $ipt_rc); rules not reloaded" >&2
+            fi
         fi
+        if [ "$ipt_load" -eq 1 ]; then
+            if iptables-restore -w < /etc/sysconfig/iptables; then
+                echo "xcp-ng-release-config: loaded the XCP-ng iptables rules; restart xapi to reapply its NBD firewall rules" >&2
+            else
+                echo "xcp-ng-release-config: iptables-restore failed; /etc/sysconfig/iptables has the XCP-ng rules but the live rules do not" >&2
+            fi
+        fi
+    elif systemctl -q is-enabled iptables.service 2>/dev/null; then
+        echo "xcp-ng-release-config: iptables.service is enabled but not running; start it before xapi opens a port, or a save will write the live rules over /etc/sysconfig/iptables" >&2
     fi
 fi
 
@@ -646,9 +659,9 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 %changelog
 * Mon Dec 14 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-9
 - riscv64: the iptables trigger reloads only when iptables.service is
-  active, skips when the chroot check fails, decides on the exit code of the
-  chain lookup rather than its message, and warns when iptables-restore
-  fails (gounthar/xcpng-riscv64-stack#371)
+  active (warns when it is enabled but stopped), only when / is init's root,
+  only on a real missing chain (other lookup failures warn), and warns when
+  iptables-restore fails (gounthar/xcpng-riscv64-stack#371)
 
 * Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-8
 - riscv64: the iptables trigger loads the rules with iptables-restore (start was a
