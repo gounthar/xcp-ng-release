@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        8%{?autorev}
+Release:        9%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -371,17 +371,24 @@ grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null ||
 # closed (the rule set ends in REJECT) until xapi applies them again.
 # iptables-restore rather than a service restart: the stop path of
 # iptables.init saves the live rules over the file when
-# IPTABLES_SAVE_ON_STOP=yes. -w waits for the xtables lock, and only a
-# "No chain" answer counts as a missing chain. Never in a chroot (an image
-# build with /run bind-mounted): iptables-restore would load the rules into
+# IPTABLES_SAVE_ON_STOP=yes. -w waits for the xtables lock; any failure of
+# the chain lookup counts as a missing chain. Only when iptables.service is
+# active: a stopped unit loads the file when it starts, and an admin who
+# stopped it gets no firewall behind their back. Never in a chroot (an image
+# build with /run bind-mounted), and not when the chroot check cannot answer
+# (exit 1 is "not in a chroot"): iptables-restore would load the rules into
 # the build host's network namespace.
-if [ -d /run/systemd/system ] && ! systemd-detect-virt -q --chroot 2>/dev/null &&
-   systemctl -q is-enabled iptables.service 2>/dev/null &&
+ipt_chroot=0
+systemd-detect-virt -q --chroot 2>/dev/null || ipt_chroot=$?
+if [ -d /run/systemd/system ] && [ "$ipt_chroot" -eq 1 ] &&
+   systemctl -q is-active iptables.service 2>/dev/null &&
    grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null; then
     if [ "$ipt_before" != "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ] ||
-       iptables -w -n -L RH-Firewall-1-INPUT 2>&1 >/dev/null | grep -q "No chain"; then
+       ! iptables -w -n -L RH-Firewall-1-INPUT >/dev/null 2>&1; then
         if iptables-restore -w < /etc/sysconfig/iptables; then
             echo "xcp-ng-release-config: loaded the XCP-ng iptables rules; restart xapi to reapply its NBD firewall rules" >&2
+        else
+            echo "xcp-ng-release-config: iptables-restore failed; /etc/sysconfig/iptables has the XCP-ng rules but the live rules do not" >&2
         fi
     fi
 fi
@@ -637,6 +644,12 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 
 # Keep this changelog through future updates
 %changelog
+* Mon Dec 14 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-9
+- riscv64: the iptables trigger reloads only when iptables.service is
+  active, skips when the chroot check fails, decides on the exit code of the
+  chain lookup rather than its message, and warns when iptables-restore
+  fails (gounthar/xcpng-riscv64-stack#371)
+
 * Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-8
 - riscv64: the iptables trigger loads the rules with iptables-restore (start was a
   no-op on an active unit) when it changed the rules file or when the live
