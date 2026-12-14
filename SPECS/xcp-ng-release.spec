@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        7%{?autorev}
+Release:        8%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -282,6 +282,8 @@ rm -rf %{buildroot}
 # /!\ XCP-ng: if the following is updated, make sure to also adapt the rules
 # in the netdata package, because they depend on this
 %triggerin config -- iptables-services, iptables-nft-services
+# riscv64: remember the file, to reload the rules below only if this run changed it.
+ipt_before=$(cksum /etc/sysconfig/iptables 2>/dev/null || :)
 ( patch -tsN -r - -d / -p1 || : ) >/dev/null <<'EOF'
 --- /etc/sysconfig/iptables    2014-06-10 06:02:35.000000000 +0100
 +++ /etc/sysconfig/iptables    2015-05-15 11:24:23.712024801 +0100
@@ -357,8 +359,31 @@ EOF
 # riscv64: on a running host, load the new rules now. Otherwise the next
 # firewall-port open saves the live rule set over this file before the
 # next boot reads it. Nothing happens in an image build (no systemd).
-if [ -d /run/systemd/system ] && systemctl -q is-enabled iptables.service 2>/dev/null; then
-    systemctl start iptables.service || :
+# riscv64: the patch output goes to /dev/null as on 8.3, so say when the
+# XCP-ng chain is missing (a stock file the 8.3 patch did not match).
+grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null ||
+    echo "xcp-ng-release-config: /etc/sysconfig/iptables has no RH-Firewall-1-INPUT chain; the XCP-ng rules were not applied" >&2
+# riscv64: load the rules, since start does nothing on an active unit
+# (an upgrade). Only when the patch changed the file, or when
+# the file has the XCP-ng chain and the live rules do not (a host where
+# 8.99.0-7 patched the file but its start was a no-op): loading them flushes
+# rules xapi added at runtime, such as the xapi_nbd chains. NBD then fails
+# closed (the rule set ends in REJECT) until xapi applies them again.
+# iptables-restore rather than a service restart: the stop path of
+# iptables.init saves the live rules over the file when
+# IPTABLES_SAVE_ON_STOP=yes. -w waits for the xtables lock, and only a
+# "No chain" answer counts as a missing chain. Never in a chroot (an image
+# build with /run bind-mounted): iptables-restore would load the rules into
+# the build host's network namespace.
+if [ -d /run/systemd/system ] && ! systemd-detect-virt -q --chroot 2>/dev/null &&
+   systemctl -q is-enabled iptables.service 2>/dev/null &&
+   grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null; then
+    if [ "$ipt_before" != "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ] ||
+       iptables -w -n -L RH-Firewall-1-INPUT 2>&1 >/dev/null | grep -q "No chain"; then
+        if iptables-restore -w < /etc/sysconfig/iptables; then
+            echo "xcp-ng-release-config: loaded the XCP-ng iptables rules; restart xapi to reapply its NBD firewall rules" >&2
+        fi
+    fi
 fi
 
 # # CA-38350
@@ -612,6 +637,12 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 
 # Keep this changelog through future updates
 %changelog
+* Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-8
+- riscv64: the iptables trigger loads the rules with iptables-restore (start was a
+  no-op on an active unit) when it changed the rules file or when the live
+  rules lack the RH-Firewall-1-INPUT chain the file has, and warns when the
+  file lacks it, never in a chroot (gounthar/xcpng-riscv64-stack#371)
+
 * Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-7
 - riscv64: restore the 8.3 %%triggerin config -- iptables-services (and
   iptables-nft-services, its Kitten name), which
