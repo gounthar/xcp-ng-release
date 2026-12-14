@@ -372,8 +372,11 @@ grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null ||
 # iptables-restore rather than a service restart: the stop path of
 # iptables.init saves the live rules over the file when
 # IPTABLES_SAVE_ON_STOP=yes. -w waits for the xtables lock, and only a
-# "No chain" answer counts as a missing chain.
-if [ -d /run/systemd/system ] && systemctl -q is-enabled iptables.service 2>/dev/null &&
+# "No chain" answer counts as a missing chain. Never in a chroot (an image
+# build with /run bind-mounted): iptables-restore would load the rules into
+# the build host's network namespace.
+if [ -d /run/systemd/system ] && ! systemd-detect-virt -q --chroot 2>/dev/null &&
+   systemctl -q is-enabled iptables.service 2>/dev/null &&
    grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null; then
     if [ "$ipt_before" != "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ] ||
        iptables -w -n -L RH-Firewall-1-INPUT 2>&1 >/dev/null | grep -q "No chain"; then
@@ -638,7 +641,7 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 - riscv64: the iptables trigger loads the rules with iptables-restore (start was a
   no-op on an active unit) when it changed the rules file or when the live
   rules lack the RH-Firewall-1-INPUT chain the file has, and warns when the
-  file lacks it (gounthar/xcpng-riscv64-stack#371)
+  file lacks it, never in a chroot (gounthar/xcpng-riscv64-stack#371)
 
 * Sun Dec 13 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-7
 - riscv64: restore the 8.3 %%triggerin config -- iptables-services (and
