@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        9%{?autorev}
+Release:        10%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -360,12 +360,17 @@ EOF
 # firewall-port open saves the live rule set over this file before the
 # next boot reads it. Nothing happens in an image build (no systemd).
 # riscv64: the patch output goes to /dev/null as on 8.3, so say when the
-# XCP-ng chain is missing (a stock file the 8.3 patch did not match).
-grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null ||
-    echo "xcp-ng-release-config: /etc/sysconfig/iptables has no RH-Firewall-1-INPUT chain; the XCP-ng rules were not applied" >&2
+# XCP-ng rules are missing (a stock file the 8.3 patch did not match).
+# Look for the final REJECT, not for the chain: xapi's firewall-port creates
+# a chain of the same name for port 80 when there is none, and saves it over
+# the file, which then accepts everything and no longer takes the patch.
+ipt_xcpng=0
+grep -q '^-A RH-Firewall-1-INPUT -j REJECT' /etc/sysconfig/iptables 2>/dev/null && ipt_xcpng=1
+[ "$ipt_xcpng" -eq 1 ] ||
+    echo "xcp-ng-release-config: /etc/sysconfig/iptables lacks the final REJECT of the XCP-ng rules, so they were not applied. To get them: move the file away, then dnf reinstall iptables-nft-services" >&2
 # riscv64: load the rules, since start does nothing on an active unit
 # (an upgrade). Only when the patch changed the file, or when
-# the file has the XCP-ng chain and the live rules do not (a host where
+# the file has the XCP-ng rules and the live rules lack the chain (a host where
 # 8.99.0-7 patched the file but its start was a no-op): loading them flushes
 # rules xapi added at runtime, such as the xapi_nbd chains. NBD then fails
 # closed (the rule set ends in REJECT) until xapi applies them again.
@@ -385,7 +390,7 @@ ipt_init=$(stat -Lc %d:%i /proc/1/root/. 2>/dev/null || :)
 ipt_changed=0
 [ "$ipt_before" = "$(cksum /etc/sysconfig/iptables 2>/dev/null || :)" ] || ipt_changed=1
 if [ -d /run/systemd/system ] && [ -n "$ipt_root" ] && [ "$ipt_root" = "$ipt_init" ] &&
-   grep -q RH-Firewall-1-INPUT /etc/sysconfig/iptables 2>/dev/null; then
+   [ "$ipt_xcpng" -eq 1 ]; then
     if systemctl -q is-active iptables.service 2>/dev/null; then
         ipt_load=$ipt_changed
         if [ "$ipt_load" -eq 0 ]; then
@@ -664,6 +669,12 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 
 # Keep this changelog through future updates
 %changelog
+* Thu Dec 17 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-10
+- riscv64: the iptables trigger looks for the final REJECT of the XCP-ng
+  rules, not for the chain name, which xapi's firewall-port also creates;
+  when it is missing, the warning says how to get the rules
+  (gounthar/xcpng-riscv64-stack#388)
+
 * Mon Dec 14 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-9
 - riscv64: the iptables trigger reloads only when iptables.service is
   active (an enabled but stopped unit is started when the file was just
