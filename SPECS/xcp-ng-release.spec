@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        10%{?autorev}
+Release:        11%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -182,6 +182,16 @@ sed -i 's/^enable xs-fcoe\.service$/disable xs-fcoe.service/' \
     %{buildroot}%{_prefix}/lib/systemd/system-preset/89-default.preset
 grep -qx 'disable xs-fcoe.service' \
     %{buildroot}%{_prefix}/lib/systemd/system-preset/89-default.preset
+# riscv64 (EL10): the D-Bus broker has to be enabled. dbus.service is only an
+# alias that enabling dbus-broker.service creates, and the "disable *" above
+# turns it off: without a system bus, systemd-logind fails at every boot. On
+# 8.3, dbus.service is static and needs no preset
+cat >> %{buildroot}%{_prefix}/lib/systemd/system-preset/89-default.preset <<'EOF'
+
+# D-Bus system bus (EL10)
+enable dbus.socket
+enable dbus-broker.service
+EOF
 %endif
 
 # use unbranded datadir
@@ -669,6 +679,10 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 
 # Keep this changelog through future updates
 %changelog
+* Tue Dec 22 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-11
+- riscv64: the preset enables dbus.socket and dbus-broker.service, which
+  the catch-all "disable *" turned off (gounthar/xcpng-riscv64-stack#414)
+
 * Thu Dec 17 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-10
 - riscv64: the iptables trigger looks for the final REJECT of the XCP-ng
   rules, not for the chain name, which xapi's firewall-port also creates;
