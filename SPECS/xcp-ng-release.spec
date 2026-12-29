@@ -24,7 +24,7 @@
 
 Name:           xcp-ng-release
 Version:        8.99.0
-Release:        11%{?autorev}
+Release:        12%{?autorev}
 Summary:        XCP-ng release file
 Group:          System Environment/Base
 License:        GPLv2
@@ -78,6 +78,7 @@ Patch1006: 0006-fix-prompt-s-c-e-p-xcp-ng-prompt.sh-Align-to-RPM-pat.patch
 Patch1007: 0007-xen-cmdline-keep-other-arguments-when-given-several-keys.patch
 Patch1008: 0008-xen-cmdline-read-and-write-the-U-Boot-command-lines.patch
 Patch1009: 0009-xen-cmdline-read-the-running-command-lines.patch
+Patch1010: 0010-xen-cmdline-read-and-write-xen-efi-loader-s-file.patch
 
 %description
 XCP-ng release files
@@ -679,6 +680,11 @@ if [ -x /sbin/depmod ] && [ -d /lib/modules/$(uname -r) ]; then /sbin/depmod -a;
 
 # Keep this changelog through future updates
 %changelog
+* Wed Dec 30 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-12
+- riscv64: xen-cmdline reads and writes the command lines of a host that
+  starts through xen-efi-loader, as the installer sets it up
+  (gounthar/xcpng-riscv64-stack#140)
+
 * Tue Dec 22 2026 Bruno Verachten <gounthar@gmail.com> - 8.99.0-11
 - riscv64: the preset enables dbus.socket and dbus-broker.service, which
   the catch-all "disable *" turned off (gounthar/xcpng-riscv64-stack#414)

@@ -1,0 +1,132 @@
+From: Bruno Verachten <gounthar@gmail.com>
+Subject: [PATCH] xen-cmdline: read and write the configuration of
+ xen-efi-loader
+
+A host made with the riscv64 installer starts through xen-efi-loader. The
+command lines of Xen and dom0 are the xen_args and kernel_args lines of
+/boot/efi/EFI/xcpng/xen-efi.cfg. xen-cmdline didn't know that file: reads
+fell back to the running command lines, and every write failed. Xapi
+could not hide a PCI device for passthrough, nor change a Xen option.
+
+Only these two lines change. The loader has no protection against a bad
+file, so the script refuses what the loader would cut (960 bytes a value,
+4096 the file), and a file with two lines of the same name. The new file
+is complete before it gets its name, and the old one stays as .bak.
+
+dom0_mem is refused with an explanation: Xen has no such option there.
+dom0's memory is a fixed range, domu_mem in the same file.
+
+Hosts with a grub.cfg or a U-Boot script use them first, as before.
+
+Signed-off-by: Bruno Verachten <gounthar@gmail.com>
+---
+--- a/src/common/opt/xensource/libexec/xen-cmdline
++++ b/src/common/opt/xensource/libexec/xen-cmdline
+@@ -90,6 +90,87 @@ class UBootCmdline(object):
+         os.rename(tmp, UBOOT_CMDLINE)
+ 
+ 
++# Hosts made with our installer start through xen-efi-loader, which reads
++# this file on the EFI partition ("name=value" lines).
++EFI_CFG = '/boot/efi/EFI/xcpng/xen-efi.cfg'
++EFI_VARS = ('xen_args', 'kernel_args')
++EFI_MAX_ARGS = 960
++EFI_MAX_FILE = 4096
++
++
++class EfiLoaderCmdline(object):
++    """The part of the Bootloader interface this script uses, for the
++    configuration of xen-efi-loader. Only xen_args and kernel_args change."""
++
++    def __init__(self, values, lines):
++        entry = MenuEntry(None, values['xen_args'], None,
++                          values['kernel_args'], None, title='xe')
++        self.menu = {'xe': entry}
++        self.menu_order = ['xe']
++        self.default = 'xe'
++        self.lines = lines
++
++    @classmethod
++    def load(cls):
++        with open(EFI_CFG) as f:
++            lines = f.read().splitlines()
++        values = {}
++        for var in EFI_VARS:
++            found = [x for x in lines if x.partition('=')[0] == var]
++            if len(found) > 1:
++                raise RuntimeError("%s has more than one %s line"
++                                   % (EFI_CFG, var))
++            values[var] = found[0].partition('=')[2] if found else ''
++        return cls(values, lines)
++
++    def commit(self):
++        entry = self.menu['xe']
++        values = {'xen_args': entry.hypervisor_args,
++                  'kernel_args': entry.kernel_args}
++        for var, value in values.items():
++            if '\n' in value or '\r' in value:
++                raise ValueError("newline in %s" % var)
++        # This Xen has no dom0_mem option. dom0's memory is a fixed range of
++        # the board's memory, so not every size starts: refuse, don't ignore
++        if _filter_args(['dom0_mem'], values['xen_args'].split()):
++            raise RuntimeError("dom0_mem has no effect on this host: dom0's "
++                               "memory is domu_mem in %s" % EFI_CFG)
++        out = []
++        for line in self.lines:
++            name = line.partition('=')[0]
++            if name in values:
++                line = '%s=%s' % (name, values.pop(name))
++            out.append(line)
++        out += ['%s=%s' % (k, v) for k, v in values.items() if v]
++        if out == self.lines:
++            return
++        # The loader cuts a longer line or file without a word. It also needs
++        # room in kernel_args to add its mark for the previous Xen and kernel
++        for var, value in ((x.partition('=')[0], x.partition('=')[2])
++                           for x in out):
++            if var in EFI_VARS and len(value.encode()) > EFI_MAX_ARGS:
++                raise ValueError("%s is longer than %d bytes"
++                                 % (var, EFI_MAX_ARGS))
++        if len('\n'.join(out).encode()) + 1 > EFI_MAX_FILE:
++            raise ValueError("%s would be longer than %d bytes"
++                             % (EFI_CFG, EFI_MAX_FILE))
++        # The new file is complete on the partition before it gets its name.
++        # The old one stays as xen-efi.cfg.bak
++        directory = os.path.dirname(EFI_CFG)
++        for path, lines in ((EFI_CFG + '.bak', self.lines), (EFI_CFG, out)):
++            tmp = os.path.join(directory, 'CFG.TMP')
++            with open(tmp, 'w') as f:
++                f.write('\n'.join(lines) + '\n')
++                f.flush()
++                os.fsync(f.fileno())
++            os.rename(tmp, path)
++            fd = os.open(directory, os.O_RDONLY)
++            try:
++                os.fsync(fd)
++            finally:
++                os.close(fd)
++
++
+ class RunningCmdline(object):
+     """Last resort, when the host has neither a grub.cfg nor a U-Boot
+     script in /boot (a riscv64 host started from an EFI loader
+@@ -121,8 +202,8 @@ class RunningCmdline(object):
+ 
+     def commit(self):
+         raise RuntimeError("No bootloader configuration to change: "
+-                           "this host has no grub.cfg and no %s"
+-                           % UBOOT_SCRIPT)
++                           "this host has no grub.cfg, no %s and no %s"
++                           % (UBOOT_SCRIPT, EFI_CFG))
+ 
+ 
+ def load_bootloader():
+@@ -131,6 +212,8 @@ def load_bootloader():
+     except RuntimeError:
+         if os.path.exists(UBOOT_SCRIPT):
+             return UBootCmdline.load()
++        if os.path.exists(EFI_CFG):
++            return EfiLoaderCmdline.load()
+         return RunningCmdline.load()
+ 
+ 
