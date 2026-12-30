@@ -21,6 +21,10 @@ written while one of its updates is unfinished.
 dom0_mem and dom0_max_vcpus are refused with an explanation: Xen has no
 such options there. domu_mem and domu_cpus in the same file set them.
 
+While the partition isn't mounted, reads fail too. Xapi writes back the
+list of hidden PCI devices it has read, and the running command line
+doesn't have the devices that wait for a restart.
+
 Hosts with a grub.cfg or a U-Boot script use them first, as before.
 
 Signed-off-by: Bruno Verachten <gounthar@gmail.com>
@@ -41,7 +45,7 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
  
  from xcp.bootloader import *
  
-@@ -90,6 +92,139 @@
+@@ -90,6 +92,148 @@
          os.rename(tmp, UBOOT_CMDLINE)
  
  
@@ -78,11 +82,24 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
 +        for _ in range(120):
 +            try:
 +                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-+                return f
++                break
 +            except BlockingIOError:
 +                time.sleep(1)
-+        raise RuntimeError("%s is held by another program, nothing changed"
-+                           % EFI_LOCK)
++        else:
++            raise RuntimeError("%s is held by another program, nothing "
++                               "changed" % EFI_LOCK)
++        if os.path.exists(os.path.join(os.path.dirname(EFI_CFG),
++                                       'UPDATE.CUT')):
++            raise RuntimeError("an update of Xen or the kernel was cut short, "
++                               "nothing changed: run xen-efi-update first")
++        return f
++
++    @staticmethod
++    def check_xen_args(args):
++        for name in [x.split('=')[0] for x in args]:
++            if name in EFI_NOT_XEN:
++                raise RuntimeError("%s has no effect on this host: set %s in "
++                                   "%s" % (name, EFI_NOT_XEN[name], EFI_CFG))
 +
 +    @classmethod
 +    def load(cls):
@@ -108,12 +125,6 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
 +                  'kernel_args': entry.kernel_args}
 +        # Only what this call changes is checked: a line written by hand must
 +        # not block the other options
-+        before = self.old['xen_args'].split()
-+        for arg in values['xen_args'].split():
-+            name = arg.split('=')[0]
-+            if name in EFI_NOT_XEN and arg not in before:
-+                raise RuntimeError("%s has no effect on this host: set %s in "
-+                                   "%s" % (name, EFI_NOT_XEN[name], EFI_CFG))
 +        changed = {}
 +        for var, value in values.items():
 +            if value == self.old[var]:
@@ -137,7 +148,8 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
 +            out.append(line)
 +        out += ['%s=%s' % x for x in changed.items()]
 +        data = _efi_bytes('\n'.join(out) + '\n')
-+        if len(data) > EFI_MAX_FILE:
++        size = len(_efi_bytes('\n'.join(self.lines) + '\n'))
++        if len(data) > EFI_MAX_FILE and len(data) >= size:
 +            raise ValueError("%s would be longer than %d bytes"
 +                             % (EFI_CFG, EFI_MAX_FILE))
 +        self.write(data)
@@ -149,9 +161,6 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
 +        over a file can leave its name on freed blocks, which fsck empties.
 +        The old file stays open until the rename is on the disk."""
 +        directory = os.path.dirname(EFI_CFG)
-+        if os.path.exists(os.path.join(directory, 'UPDATE.CUT')):
-+            raise RuntimeError("an update of Xen or the kernel was cut short, "
-+                               "nothing changed: run xen-efi-update first")
 +        new = os.path.join(directory, 'NEW')
 +        os.makedirs(new, exist_ok=True)
 +
@@ -170,7 +179,11 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
 +            raise
 +        with open(EFI_CFG, 'rb'):
 +            os.rename(tmp, EFI_CFG)
-+            settle()
++            try:
++                settle()
++            except Exception as e:
++                raise RuntimeError("%s has the new options, but they may not "
++                                   "be on the disk yet: %s" % (EFI_CFG, e))
 +        settle()
 +
 +
@@ -181,15 +194,9 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
  class RunningCmdline(object):
      """Last resort, when the host has neither a grub.cfg nor a U-Boot
      script in /boot (a riscv64 host started from an EFI loader
-@@ -120,18 +255,29 @@
-         return cls(xen_args, dom0_args)
+@@ -121,17 +265,29 @@
  
      def commit(self):
-+        # xen-efi-loader's file is there only while its partition is mounted
-+        with open('/etc/fstab') as f:
-+            fstab = [x.split()[1:2] for x in f if not x.startswith('#')]
-+        if [ESP] in fstab and not os.path.ismount(ESP):
-+            raise RuntimeError("%s isn't mounted, nothing changed" % ESP)
          raise RuntimeError("No bootloader configuration to change: "
 -                           "this host has no grub.cfg and no %s"
 -                           % UBOOT_SCRIPT)
@@ -209,13 +216,19 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
 +        if os.path.exists(EFI_CFG):
 +            b = EfiLoaderCmdline.load()
 +        else:
++            # The running options are no answer while the file is only out of
++            # sight: xapi writes back the list of PCI devices it has read
++            with open('/etc/fstab') as f:
++                fstab = [x.split()[1:2] for x in f if not x.startswith('#')]
++            if [ESP] in fstab and not os.path.ismount(ESP):
++                raise RuntimeError("%s isn't mounted" % ESP)
 +            b = RunningCmdline.load()
 +        b.lock_file = lock  # held until this program ends
 +        return b
  
  
  def _get_menus(boot_loader):
-@@ -188,7 +334,8 @@
+@@ -188,7 +344,8 @@
      args = []
      operations = []
  
@@ -225,3 +238,12 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
  
      for arg in sys.argv[1:]:
          if arg.startswith('--') and opt and len(args):
+@@ -215,6 +372,8 @@
+         elif opt == '--get-dom0':
+             print('\n'.join((get_dom0_args(b, args))))
+         elif opt in ['--set-cpuid-masks', '--set-xen']:
++            if isinstance(b, EfiLoaderCmdline):
++                b.check_xen_args(args)
+             replace_xen_args(b, args)
+             modified = True
+         elif opt in ['--delete-cpuid-masks', '--delete-xen']:
