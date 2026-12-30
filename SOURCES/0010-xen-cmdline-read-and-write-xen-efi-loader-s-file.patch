@@ -1,0 +1,281 @@
+From: Bruno Verachten <gounthar@gmail.com>
+Subject: [PATCH] xen-cmdline: read and write the configuration of
+ xen-efi-loader
+
+A host made with the riscv64 installer starts through xen-efi-loader. The
+command lines of Xen and dom0 are the xen_args and kernel_args lines of
+/boot/efi/EFI/xcpng/xen-efi.cfg. xen-cmdline didn't know that file: reads
+fell back to the running command lines, and every write failed. Xapi
+could not hide a PCI device for passthrough, nor change a Xen option.
+
+Only these two lines change. The loader has no protection against a bad
+file, so the script refuses to write what the loader would cut (960 bytes
+a value, 4096 the file), and a file with two lines of the same name.
+
+A power cut leaves the old or the new file: the steps are those of
+xen-efi-update, which explains them. A plain rename and fsync isn't
+enough on vfat, where fsck can then empty the file. Its lock is used too,
+because xapi can run the script twice at the same time, and nothing is
+written while one of its updates is unfinished.
+
+dom0_mem and dom0_max_vcpus are refused with an explanation: Xen has no
+such options there. domu_mem and domu_cpus in the same file set them.
+
+xen-efi-update unmounts the partition for a moment to repair it. A read
+waits for that, because xapi writes back the list of hidden PCI devices
+it has read. If the partition stays unmounted, reads give the running
+options with a warning, and writes fail.
+
+Hosts with a grub.cfg or a U-Boot script use them first, as before.
+
+Signed-off-by: Bruno Verachten <gounthar@gmail.com>
+---
+--- a/src/common/opt/xensource/libexec/xen-cmdline
++++ b/src/common/opt/xensource/libexec/xen-cmdline
+@@ -11,11 +11,13 @@
+ # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ # GNU Lesser General Public License for more details.
+ 
++import fcntl
+ import os
+ import re
+ import subprocess
+ import sys
+ import tempfile
++import time
+ 
+ from xcp.bootloader import *
+ 
+@@ -90,6 +92,171 @@
+         os.rename(tmp, UBOOT_CMDLINE)
+ 
+ 
++# Hosts made with our installer start through xen-efi-loader, which reads
++# this file on the EFI partition ("name=value" lines).
++ESP = '/boot/efi'
++EFI_CFG = ESP + '/EFI/xcpng/xen-efi.cfg'
++EFI_LOCK = '/run/xen-efi-update.lock'
++EFI_VARS = ('xen_args', 'kernel_args')
++EFI_MAX_ARGS = 960
++EFI_MAX_FILE = 4096
++# Options that Xen doesn't have there, and what sets it instead
++EFI_NOT_XEN = {'dom0_mem': 'domu_mem', 'dom0_max_vcpus': 'domu_cpus'}
++
++
++class EfiLoaderCmdline(object):
++    """The part of the Bootloader interface this script uses, for the
++    configuration of xen-efi-loader. Only xen_args and kernel_args change."""
++
++    def __init__(self, values, lines):
++        entry = MenuEntry(None, values['xen_args'], None,
++                          values['kernel_args'], None, title='xe')
++        self.menu = {'xe': entry}
++        self.menu_order = ['xe']
++        self.default = 'xe'
++        self.lines = lines
++        self.old = values
++
++    @staticmethod
++    def lock():
++        """xen-efi-update's lock: the file is read, changed and written by
++        one program at a time. Returns the file that holds the lock."""
++        f = open(EFI_LOCK, 'w')
++        for _ in range(120):
++            try:
++                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
++                break
++            except BlockingIOError:
++                time.sleep(1)
++        else:
++            raise RuntimeError("%s is held by another program, nothing "
++                               "changed" % EFI_LOCK)
++        return f
++
++    @staticmethod
++    def mounted():
++        try:
++            with open('/etc/fstab') as f:
++                fstab = [x.split()[1].rstrip('/') for x in f
++                         if not x.startswith('#') and len(x.split()) > 1]
++        except FileNotFoundError:
++            fstab = []
++        return ESP not in fstab or os.path.ismount(ESP)
++
++    @classmethod
++    def wait_mounted(cls):
++        """xen-efi-update unmounts the partition for a moment to repair it, and
++        holds its lock much longer. Wait only while both are the case."""
++        for _ in range(120):
++            if cls.mounted():
++                return True
++            with open(EFI_LOCK, 'w') as f:
++                try:
++                    fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
++                    return cls.mounted()
++                except BlockingIOError:
++                    pass
++            time.sleep(1)
++        return cls.mounted()
++
++    @staticmethod
++    def check_xen_args(args):
++        for name in [x.split('=')[0] for x in ' '.join(args).split()]:
++            if name in EFI_NOT_XEN:
++                raise RuntimeError("%s has no effect on this host: set %s in "
++                                   "%s" % (name, EFI_NOT_XEN[name], EFI_CFG))
++
++    @classmethod
++    def load(cls):
++        # The loader only knows "\n", and takes any byte
++        with open(EFI_CFG, encoding='utf-8', errors='surrogateescape',
++                  newline='\n') as f:
++            lines = f.read().split('\n')
++        if not lines[-1]:
++            lines.pop()
++        values = {}
++        for var in EFI_VARS:
++            found = [x for x in lines if x.startswith(var + '=')]
++            if len(found) > 1:
++                raise RuntimeError("%s has more than one %s line"
++                                   % (EFI_CFG, var))
++            values[var] = (found[0][len(var) + 1:].rstrip('\r')
++                           if found else '')
++        return cls(values, lines)
++
++    def commit(self):
++        entry = self.menu['xe']
++        values = {'xen_args': entry.hypervisor_args,
++                  'kernel_args': entry.kernel_args}
++        # Only what this call changes is checked: a line written by hand must
++        # not block the other options
++        changed = {}
++        for var, value in values.items():
++            if value == self.old[var]:
++                continue
++            if '\n' in value or '\r' in value:
++                raise ValueError("newline in %s" % var)
++            # The loader cuts a longer line or file without a word. It also
++            # needs room to add its mark for the previous Xen and kernel
++            size = len(_efi_bytes(value))
++            if size > EFI_MAX_ARGS and size > len(_efi_bytes(self.old[var])):
++                raise ValueError("%s is longer than %d bytes"
++                                 % (var, EFI_MAX_ARGS))
++            changed[var] = value
++        if not changed:
++            return
++        out = []
++        for line in self.lines:
++            name, sep, _ = line.partition('=')
++            if sep and name in changed:
++                line = '%s=%s' % (name, changed.pop(name))
++            out.append(line)
++        out += ['%s=%s' % x for x in changed.items()]
++        data = _efi_bytes('\n'.join(out) + '\n')
++        size = len(_efi_bytes('\n'.join(self.lines) + '\n'))
++        if len(data) > EFI_MAX_FILE and len(data) > size:
++            raise ValueError("%s would be longer than %d bytes"
++                             % (EFI_CFG, EFI_MAX_FILE))
++        self.write(data)
++
++    @staticmethod
++    def write(data):
++        """Replace the file so that a power cut leaves the old or the new
++        one. xen-efi-update says why it takes these steps: on vfat, a rename
++        over a file can leave its name on freed blocks, which fsck empties.
++        The old file stays open until the rename is on the disk."""
++        directory = os.path.dirname(EFI_CFG)
++        new = os.path.join(directory, 'NEW')
++        os.makedirs(new, exist_ok=True)
++
++        def settle():
++            subprocess.check_call(['sync', '-f', directory])
++            subprocess.check_call(['sync', directory, new])
++
++        tmp = os.path.join(new, 'CFG')
++        try:
++            with open(tmp, 'wb') as f:
++                f.write(data)
++            settle()
++        except Exception:
++            if os.path.exists(tmp):
++                os.unlink(tmp)
++            raise
++        old = open(EFI_CFG, 'rb')
++        os.rename(tmp, EFI_CFG)
++        try:
++            settle()
++            old.close()
++            settle()
++        except Exception as e:
++            raise RuntimeError("%s has the new options, but they may not be "
++                               "on the disk yet: %s" % (EFI_CFG, e))
++
++
++def _efi_bytes(text):
++    return text.encode('utf-8', 'surrogateescape')
++
++
+ class RunningCmdline(object):
+     """Last resort, when the host has neither a grub.cfg nor a U-Boot
+     script in /boot (a riscv64 host started from an EFI loader
+@@ -121,17 +288,37 @@
+ 
+     def commit(self):
+         raise RuntimeError("No bootloader configuration to change: "
+-                           "this host has no grub.cfg and no %s"
+-                           % UBOOT_SCRIPT)
++                           "this host has no grub.cfg, no %s and no %s"
++                           % (UBOOT_SCRIPT, EFI_CFG))
+ 
+ 
+-def load_bootloader():
++def load_bootloader(write):
+     try:
+         return Bootloader.loadExisting()
+     except RuntimeError:
+         if os.path.exists(UBOOT_SCRIPT):
+             return UBootCmdline.load()
+-        return RunningCmdline.load()
++        # A read waits for the partition too: xapi writes back the list of
++        # hidden PCI devices it has read, and the running options may miss some
++        lock = EfiLoaderCmdline.lock() if write else None
++        if not (EfiLoaderCmdline.mounted() if write
++                else EfiLoaderCmdline.wait_mounted()):
++            if write:
++                raise RuntimeError("%s isn't mounted, nothing changed" % ESP)
++            print("%s isn't mounted: these are the running options" % ESP,
++                  file=sys.stderr)
++            b = RunningCmdline.load()
++        elif os.path.exists(EFI_CFG):
++            if write and os.path.exists(os.path.join(os.path.dirname(EFI_CFG),
++                                                     'UPDATE.CUT')):
++                raise RuntimeError("an update of Xen or the kernel was cut "
++                                   "short, nothing changed: run "
++                                   "xen-efi-update first")
++            b = EfiLoaderCmdline.load()
++        else:
++            b = RunningCmdline.load()
++        b.lock_file = lock  # held until this program ends
++        return b
+ 
+ 
+ def _get_menus(boot_loader):
+@@ -188,7 +375,8 @@
+     args = []
+     operations = []
+ 
+-    b = load_bootloader()
++    b = load_bootloader(any(x.startswith(('--set-', '--delete-'))
++                            for x in sys.argv[1:]))
+ 
+     for arg in sys.argv[1:]:
+         if arg.startswith('--') and opt and len(args):
+@@ -215,6 +403,8 @@
+         elif opt == '--get-dom0':
+             print('\n'.join((get_dom0_args(b, args))))
+         elif opt in ['--set-cpuid-masks', '--set-xen']:
++            if isinstance(b, EfiLoaderCmdline):
++                b.check_xen_args(args)
+             replace_xen_args(b, args)
+             modified = True
+         elif opt in ['--delete-cpuid-masks', '--delete-xen']:
