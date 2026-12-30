@@ -218,7 +218,7 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
  class RunningCmdline(object):
      """Last resort, when the host has neither a grub.cfg nor a U-Boot
      script in /boot (a riscv64 host started from an EFI loader
-@@ -121,17 +288,36 @@
+@@ -121,17 +288,37 @@
  
      def commit(self):
          raise RuntimeError("No bootloader configuration to change: "
@@ -239,7 +239,8 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
 +        # A read waits for the partition too: xapi writes back the list of
 +        # hidden PCI devices it has read, and the running options may miss some
 +        lock = EfiLoaderCmdline.lock() if write else None
-+        if not EfiLoaderCmdline.wait_mounted():
++        if not (EfiLoaderCmdline.mounted() if write
++                else EfiLoaderCmdline.wait_mounted()):
 +            if write:
 +                raise RuntimeError("%s isn't mounted, nothing changed" % ESP)
 +            print("%s isn't mounted: these are the running options" % ESP,
@@ -259,7 +260,7 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
  
  
  def _get_menus(boot_loader):
-@@ -188,7 +374,8 @@
+@@ -188,7 +375,8 @@
      args = []
      operations = []
  
@@ -269,7 +270,7 @@ Signed-off-by: Bruno Verachten <gounthar@gmail.com>
  
      for arg in sys.argv[1:]:
          if arg.startswith('--') and opt and len(args):
-@@ -215,6 +402,8 @@
+@@ -215,6 +403,8 @@
          elif opt == '--get-dom0':
              print('\n'.join((get_dom0_args(b, args))))
          elif opt in ['--set-cpuid-masks', '--set-xen']:
